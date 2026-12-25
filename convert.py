@@ -347,11 +347,17 @@ def main() -> None:
     aux = ["config.json", "generation_config.json", "tokenizer.json",
            "tokenizer_config.json", "tiktoken.model", "preprocessor_config.json",
            "processor_config.json", "video_preprocessor_config.json"]
+    # config 必须带 Aila 的 quantization_config（含 ple_quantization），从参考权取，
+    # 其余键与 Heretic 原生 config 相同（已验证仅差 quantization_config 一键）
+    cfg = get_json(f"{MS_PLE}/config.json")
     for fname in aux:
         try:
-            req = urllib.request.Request(f"{HF_SRC}/{fname}", headers={"User-Agent": "curl/8"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                (work / fname).write_bytes(resp.read())
+            if fname == "config.json":
+                (work / fname).write_text(json.dumps(cfg, indent=2))
+            else:
+                req = urllib.request.Request(f"{HF_SRC}/{fname}", headers={"User-Agent": "curl/8"})
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    (work / fname).write_bytes(resp.read())
             uploader(work / fname)
             sha[fname] = uploader.sha256(work / fname)
         except Exception as exc:
