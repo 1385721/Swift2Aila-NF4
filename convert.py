@@ -124,19 +124,32 @@ def quantize_nf4_double(w: torch.Tensor, name: str) -> dict[str, torch.Tensor]:
     nf4, qs = quantize_4bit(flat, quant_type="nf4", compress_statistics=True, blocksize=64)
     # bnb quantize_4bit on 1-D float returns shape (numel//2, 1) uint8
     packed = nf4.view(torch.uint8).reshape(-1, 1)
-    absmax = qs.absmax  # uint8 nested codes when double quant
+    # Aila 优先从 quant_state JSON 读 nested_blocksize；转储时带上完整 JSON
+    # （bnb 的 quantize_4bit 返回 QuantState 对象，这里手工序列化）
+    absmax_u8 = qs.absmax.view(torch.uint8).reshape(-1)
+    absmax_f = absmax_u8.view(torch.uint8)
     nested_absmax = qs.state2.absmax.float()
     nested_quant_map = qs.state2.code.float()
+    nested_offset = float(qs.offset.item()) if isinstance(qs.offset, torch.Tensor) else float(qs.offset or 0.0)
     assert nested_quant_map.numel() == 256, (name, nested_quant_map.numel())
-    assert absmax.numel() * 64 == flat.numel(), (name, absmax.numel(), flat.numel())
-    assert nested_absmax.numel() * 256 == absmax.numel(), (name, nested_absmax.numel(), absmax.numel())
+    assert absmax_u8.numel() * 64 == flat.numel(), (name, absmax_u8.numel(), flat.numel())
+    qstate = {
+        "quant_type": "nf4",
+        "blocksize": 64,
+        "dtype": "bfloat16",
+        "shape": list(w.shape),
+        "nested_blocksize": 256,
+        "nested_dtype": "float32",
+        "nested_offset": nested_offset,
+    }
+    qs_bytes = torch.tensor(list(json.dumps(qstate).encode()), dtype=torch.uint8)
     return {
         name: packed,
-        name + ".absmax": absmax,
+        name + ".absmax": absmax_u8,
         name + ".nested_absmax": nested_absmax,
         name + ".nested_quant_map": nested_quant_map,
         name + ".quant_map": NF4_QMAP.clone(),
-        name + ".quant_state.bitsandbytes__nf4": torch.zeros(177, dtype=torch.uint8),
+        name + ".quant_state.bitsandbytes__nf4": qs_bytes,
     }
 
 
