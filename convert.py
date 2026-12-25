@@ -45,8 +45,8 @@ NF4_QMAP = torch.tensor([
 ], dtype=torch.float32)
 
 
-def http_range_download(url: str, dest: Path, size: int, workers: int = 8, chunk: int = 4 * 1024**2) -> None:
-    """Parallel HTTP Range download with retry, writes directly to dest."""
+def http_range_download(url: str, dest: Path, size: int, workers: int = 2, chunk: int = 16 * 1024**2) -> None:
+    """Gentle HTTP Range download with exponential backoff; Xet CDN rate-limits high concurrency."""
     if dest.exists() and dest.stat().st_size == size:
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -54,7 +54,7 @@ def http_range_download(url: str, dest: Path, size: int, workers: int = 8, chunk
 
     def fetch(part: tuple[int, int]) -> tuple[int, bytes]:
         s, e = part
-        for attempt in range(5):
+        for attempt in range(8):
             try:
                 req = urllib.request.Request(url, headers={"Range": f"bytes={s}-{e}", "User-Agent": "curl/8"})
                 with urllib.request.urlopen(req, timeout=180) as resp:
@@ -63,8 +63,10 @@ def http_range_download(url: str, dest: Path, size: int, workers: int = 8, chunk
                     raise IOError(f"short read {len(data)} != {e - s + 1}")
                 return s, data
             except Exception as exc:
-                if attempt == 4:
+                if attempt == 7:
                     raise
+                import time
+                time.sleep(min(2 ** attempt, 30))
                 print(f"  retry {attempt+1} [{s}-{e}]: {exc}", flush=True)
 
     with open(dest, "wb") as f:
@@ -73,6 +75,18 @@ def http_range_download(url: str, dest: Path, size: int, workers: int = 8, chunk
             for s, data in pool.map(fetch, ranges):
                 f.seek(s)
                 f.write(data)
+
+
+def read_safetensors_header(path: Path) -> dict:
+    with open(path, "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        return json.loads(f.read(n))
+
+
+def http_range_download_size(url: str) -> int:
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "curl/8"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return int(resp.headers["Content-Length"])
 
 
 def http_head_size(url: str) -> int:
@@ -252,19 +266,42 @@ def main() -> None:
     ple_writer = ShardWriter(work, "ple", uploader)
     ple_map: dict[str, str] = {}
     ple_sha: dict[str, str] = {}
-    for shard in ple_shards:
-        url = f"{MS_PLE}/{shard}"
-        size = http_head_size(url)
-        dst = work / shard
-        http_range_download(url, dst, size, workers=args.workers)
-        tensors = load_file(str(dst), device="cpu")
-        dst.unlink()
-        for k, t in tensors.items():
-            if k in ple_keys:
-                ple_writer.add({k: t})
-        del tensors
-        print(f"  PLE extracted from {shard} ({size/2**30:.3f} GiB)", flush=True)
-    ple_map, ple_sha = ple_writer.finalize()
+    if os.environ.get("SKIP_PLE") == "1":
+        # PLE assets already uploaded in a previous run; map their keys to existing filenames
+        import subprocess
+        out = subprocess.check_output(
+            ["gh", "release", "view", args.tag, "--repo", args.repo, "--json", "assets",
+             "--jq", ".assets[].name"], text=True)
+        ple_files = sorted(x.strip() for x in out.splitlines() if x.startswith("ple-"))
+        # Fetch each existing PLE shard once to read its tensor keys, then map every PLE key precisely
+        ple_tmp = work / "ple-index"
+        ple_tmp.mkdir(exist_ok=True)
+        for pf in ple_files:
+            p = ple_tmp / pf
+            http_range_download(f"https://github.com/{args.repo}/releases/download/{args.tag}/{pf}",
+                                p, http_range_download_size(f"https://github.com/{args.repo}/releases/download/{args.tag}/{pf}"),
+                                workers=2, chunk=8 * 1024**2)
+            hdr = read_safetensors_header(p)
+            p.unlink()
+            for k in hdr:
+                if k in ple_keys:
+                    ple_map[k] = pf
+        print(f"SKIP_PLE=1: mapped {len(ple_map)} PLE keys across {len(ple_files)} assets", flush=True)
+        assert len(ple_map) == len(ple_keys), (len(ple_map), len(ple_keys))
+    else:
+        for shard in ple_shards:
+            url = f"{MS_PLE}/{shard}"
+            size = http_head_size(url)
+            dst = work / shard
+            http_range_download(url, dst, size, workers=args.workers)
+            tensors = load_file(str(dst), device="cpu")
+            dst.unlink()
+            for k, t in tensors.items():
+                if k in ple_keys:
+                    ple_writer.add({k: t})
+            del tensors
+            print(f"  PLE extracted from {shard} ({size/2**30:.3f} GiB)", flush=True)
+        ple_map, ple_sha = ple_writer.finalize()
 
     # 2) Stream-convert BF16 source shards
     writer = ShardWriter(work, "part", uploader)
