@@ -30,7 +30,8 @@ jobs:
       - name: Setup Python and deps
         run: |
           python3 -m pip install --quiet --upgrade pip
-          python3 -m pip install --quiet numpy safetensors bitsandbytes torch --index-url https://download.pytorch.org/whl/cpu
+          python3 -m pip install --quiet numpy safetensors bitsandbytes
+          python3 -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
           python3 -c "import torch, numpy, safetensors, bitsandbytes; print(torch.__version__, bitsandbytes.__version__)"
 
       - name: Convert and upload Release shards
