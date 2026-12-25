@@ -233,7 +233,7 @@ class ReleaseUploader:
                "--title", f"Aila NF4: Swift-Qwen4-35B-A3B-Uncensored-Heretic",
                "--notes", "Stream-converted from OS-Software BF16; PLE reused from Blackwood416 Aila reference."]
         r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0 and "already_exists" not in r.stderr:
+        if r.returncode != 0 and "already exists" not in r.stderr:
             raise RuntimeError(f"gh release create failed: {r.stderr}")
         self.created = True
 
