@@ -93,7 +93,8 @@ def http_head_size(url: str) -> int:
     with urllib.request.urlopen(req, timeout=120) as resp:
         hdr = json.loads(resp.read())
     # safetensors data_offsets end is relative to header end, so total = 8 + hdr_len + max(end)
-    max_end = max(v["data_offsets"][1] for v in hdr.values())
+    max_end = max(v["data_offsets"][1] for v in hdr.values()
+                  if isinstance(v, dict) and "data_offsets" in v)
     return 8 + hdr_len + max_end
 
 
