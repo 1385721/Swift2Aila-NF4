@@ -76,9 +76,25 @@ def http_range_download(url: str, dest: Path, size: int, workers: int = 8, chunk
 
 
 def http_head_size(url: str) -> int:
+    """Resolve size from HEAD, X-Linked-Size, or safetensors header via Range."""
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "curl/8"})
     with urllib.request.urlopen(req, timeout=120) as resp:
-        return int(resp.headers["Content-Length"])
+        cl = resp.headers.get("Content-Length")
+        if cl:
+            return int(cl)
+        xl = resp.headers.get("X-Linked-Size")
+        if xl:
+            return int(xl)
+    final_url = resp.geturl()
+    req = urllib.request.Request(final_url, headers={"Range": "bytes=0-7", "User-Agent": "curl/8"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        hdr_len = struct.unpack("<Q", resp.read(8))[0]
+    req = urllib.request.Request(final_url, headers={"Range": f"bytes=8-{8+hdr_len-1}", "User-Agent": "curl/8"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        hdr = json.loads(resp.read())
+    # safetensors data_offsets end is relative to header end, so total = 8 + hdr_len + max(end)
+    max_end = max(v["data_offsets"][1] for v in hdr.values())
+    return 8 + hdr_len + max_end
 
 
 def get_json(url: str) -> dict:
@@ -230,7 +246,9 @@ def main() -> None:
     # 1) First: upload PLE shards from official Aila reference (quantized already),
     #    keeping Aila's exact shard names & side tensors.
     ple_shards = sorted({aila_base[k] for k in aila_packed})
-    print(f"PLE shards to reuse: {len(ple_shards)}", flush=True)
+    ple_keys = {k for k in aila_base if any(f"ngram_embedding.shard_{s}.weight" in k for s in range(128))}
+    print(f"PLE source shards: {len(ple_shards)}, PLE keys: {len(ple_keys)}", flush=True)
+    ple_writer = ShardWriter(work, "ple", uploader)
     ple_map: dict[str, str] = {}
     ple_sha: dict[str, str] = {}
     for shard in ple_shards:
@@ -238,13 +256,14 @@ def main() -> None:
         size = http_head_size(url)
         dst = work / shard
         http_range_download(url, dst, size, workers=args.workers)
-        uploader(dst)
-        ple_sha[shard] = uploader.sha256(dst)
-        for k, v in aila_base.items():
-            if v == shard:
-                ple_map[k] = shard
+        tensors = load_file(str(dst), device="cpu")
         dst.unlink()
-        print(f"  PLE {shard} uploaded ({size/2**30:.3f} GiB)", flush=True)
+        for k, t in tensors.items():
+            if k in ple_keys:
+                ple_writer.add({k: t})
+        del tensors
+        print(f"  PLE extracted from {shard} ({size/2**30:.3f} GiB)", flush=True)
+    ple_map, ple_sha = ple_writer.finalize()
 
     # 2) Stream-convert BF16 source shards
     writer = ShardWriter(work, "part", uploader)
