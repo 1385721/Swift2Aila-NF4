@@ -1,0 +1,40 @@
+name: Convert Heretic Swift BF16 -> Aila BNB NF4
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: true
+        default: "v1-heretic-aila-nf4"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: convert-aila-nf4
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h .
+
+      - name: Setup Python and deps
+        run: |
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet numpy safetensors bitsandbytes torch --index-url https://download.pytorch.org/whl/cpu
+          python3 -c "import torch, numpy, safetensors, bitsandbytes; print(torch.__version__, bitsandbytes.__version__)"
+
+      - name: Convert and upload Release shards
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 convert.py --repo "${{ github.repository }}" --tag "${{ inputs.tag }}" --workers 8
